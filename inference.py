@@ -6,7 +6,7 @@ import torch.utils.data
 import torch.nn as nn
 from datetime import datetime
 from subprocess import call
-from pytorch_quantization.utils import misc, make_path, hook
+from pytorch_quantization.utils import misc, hook
 from quantize import quantize_model, evaluate
 from dataset import get_imagenet, get_cifar10, get_cifar100
 
@@ -89,17 +89,16 @@ def main():
     torch.cuda.set_device(args.gpu)
     device = torch.device(f"cuda:{args.gpu}")
     
-    current_time = datetime.now().strftime('%Y_%m_%d_%H_%M_%S')
-    args.logdir = make_path.makepath(args,['log_interval','test_interval','logdir','epochs','gpu','ngpu','debug','data_path','model_path'])
+    current_time = datetime.now().strftime('%Y_%m_%d_%H_%M_%S_%f')
+    args.logdir = os.path.join(os.path.dirname(__file__), args.logdir)
     misc.logger.init(args.logdir, 'test_log_' + current_time)
 
-    args.logger = misc.logger.info
+    misc.logger.info("=================FLAGS==================")
+    for key, value in vars(args).items():
+        misc.logger.info(f"{key}: {value}")
+    misc.logger.info("========================================")
 
-    misc.ensure_dir(args.logdir)
-    print("=================FLAGS==================")
-    for k, v in args.__dict__.items():
-        print('{}: {}'.format(k, v))
-    print("========================================\n")
+    args.logger = misc.logger.info
 
     print(f"Running in-memory computing functional simulation of {args.model} on {args.dataset} dataset...")
     #torch.cuda.set_device(args.gpu)
