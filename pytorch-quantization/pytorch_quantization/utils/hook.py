@@ -58,7 +58,8 @@ def make_records(args):
         os.remove('./layer_record_'+str(args.model)+'/trace_command.sh')
 
     f = open('./layer_record_'+str(args.model)+'/trace_command.sh', "w")
-    f.write('./NeuroSIM/main ./NeuroSIM/NetWork_'+str(args.model)+'.csv '+str(args.weight_precision)+' '+str(args.input_precision)+' '+str(args.sub_array[0])+' '+str(args.parallel_read)+' ')
+    simulator = './NeuroSIM/main.exe' if os.name == 'nt' else './NeuroSIM/main'
+    f.write(simulator+' ./NeuroSIM/NetWork_'+str(args.model)+'.csv '+str(args.weight_precision)+' '+str(args.input_precision)+' '+str(args.sub_array[0])+' '+str(args.parallel_read)+' ')
     f.close()
 
     # remove existing NetWork.csv
