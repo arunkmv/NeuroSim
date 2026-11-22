@@ -1,5 +1,6 @@
 import ast
 import argparse
+import os
 import torch
 import torch.utils.data
 import torch.nn as nn
@@ -151,7 +152,15 @@ def main():
         print("on/off ratio: ")
         print(args.on_state / args.off_state)
 
-        call(["/bin/bash", './layer_record_'+str(args.model)+'/trace_command.sh'])
+    # modified to be able to execute under windows
+        trace_command = f"./layer_record_{args.model}/trace_command.sh"
+        if os.name == "nt":
+            bash_executable = r"C:\msys64\usr\bin\bash.exe"
+            env = os.environ.copy()
+            env["PATH"] = r"C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + env.get("PATH", "")
+            call([bash_executable, trace_command], env=env)
+        else:
+            call(["/bin/bash", trace_command])
 
 if __name__ == '__main__':
     main()
