@@ -47,14 +47,178 @@
 #include <sstream>
 #include <chrono>
 #include <algorithm>
+#include <map>
 #include "math.h"
 #include "Param.h"
 #include "constant.h"
+#include "json.hpp"
 
 using namespace std;
 
+/***************************************** JSON configuration *****************************************/
+
+using json = nlohmann::ordered_json;
+
+enum FieldType { FIELD_INT, FIELD_DOUBLE, FIELD_BOOL };
+
+struct Field {
+	const char *name;
+	FieldType type;
+	void *ptr;
+};
+
+#define FIELD_I(x) {#x, FIELD_INT, (void *) &p->x}
+#define FIELD_D(x) {#x, FIELD_DOUBLE, (void *) &p->x}
+#define FIELD_B(x) {#x, FIELD_BOOL, (void *) &p->x}
+
+// Parameters that can be set in the JSON config. Derived parameters (wire resistance, conductance, operation mode flags...)
+// and values written during the simulation (unitcap, columncap, ADClatency...) are intentionally not listed.
+static vector<Field> ConfigFields(Param *p) {
+	return {
+		// design options
+		FIELD_I(operationmode), FIELD_I(memcelltype), FIELD_I(accesstype), FIELD_I(transistortype), FIELD_I(deviceroadmap),
+		FIELD_B(globalBusType), FIELD_B(globalBufferType), FIELD_I(globalBufferCoreSizeRow), FIELD_I(globalBufferCoreSizeCol),
+		FIELD_B(tileBufferType), FIELD_I(tileBufferCoreSizeRow), FIELD_I(tileBufferCoreSizeCol), FIELD_B(peBufferType),
+		FIELD_B(chipActivation), FIELD_B(reLu), FIELD_B(novelMapping), FIELD_B(SARADC), FIELD_B(currentMode),
+		FIELD_B(pipeline), FIELD_I(speedUpDegree), FIELD_B(validated), FIELD_B(synchronous),
+		FIELD_D(algoWeightMax), FIELD_D(algoWeightMin), FIELD_I(synapseBit), FIELD_I(numBitInput),
+		// hardware design options
+		FIELD_D(clkFreq), FIELD_I(temp), FIELD_I(technode), FIELD_B(Activationtype), FIELD_D(speciallayout),
+		FIELD_D(sizingfactor_MUX), FIELD_D(sizingfactor_WLdecoder), FIELD_D(newswitchmatrixsizeratio), FIELD_D(switchmatrixsizeratio),
+		FIELD_D(buffernumber), FIELD_D(buffersizeratio),
+		FIELD_D(globalBusDelayTolerance), FIELD_D(localBusDelayTolerance), FIELD_D(treeFoldedRatio), FIELD_D(maxGlobalBusWidth),
+		FIELD_D(inputtoggle), FIELD_D(outputtoggle), FIELD_I(sync_data_transfer),
+		// subarray
+		FIELD_I(numRowSubArray), FIELD_I(numColSubArray), FIELD_I(numRowParallel),
+		FIELD_I(relaxArrayCellHeight), FIELD_I(relaxArrayCellWidth), FIELD_I(numColMuxed), FIELD_I(levelOutput), FIELD_I(cellBit),
+		FIELD_D(dumcolshared),
+		// SRAM cell
+		FIELD_D(heightInFeatureSizeSRAM), FIELD_D(widthInFeatureSizeSRAM), FIELD_D(widthSRAMCellNMOS), FIELD_D(widthSRAMCellPMOS),
+		FIELD_D(widthAccessCMOS), FIELD_D(minSenseVoltage),
+		// analog synaptic devices
+		FIELD_D(heightInFeatureSize1T1R), FIELD_D(widthInFeatureSize1T1R), FIELD_D(heightInFeatureSizeCrossbar), FIELD_D(widthInFeatureSizeCrossbar),
+		FIELD_D(resistanceOn), FIELD_D(resistanceOff), FIELD_D(resistanceAccess),
+		FIELD_D(readVoltage), FIELD_D(readPulseWidth), FIELD_D(accessVoltage), FIELD_D(writeVoltage), FIELD_D(chargeDelay),
+		// calibration
+		FIELD_D(alpha), FIELD_D(beta), FIELD_D(gamma), FIELD_D(delta), FIELD_D(epsilon), FIELD_D(zeta),
+	};
+}
+
+static map<string, double> userValues;	// all field types are stored exactly as double
+
+static const Field *FindField(const vector<Field> &fields, const string &name) {
+	for (const Field &f : fields) {
+		if (name == f.name) return &f;
+	}
+	return nullptr;
+}
+
+static void AssignField(const Field &f, double value) {
+	switch (f.type) {
+		case FIELD_INT:		*(int *) f.ptr = (int) value; break;
+		case FIELD_DOUBLE:	*(double *) f.ptr = value; break;
+		case FIELD_BOOL:	*(bool *) f.ptr = (value != 0); break;
+	}
+}
+
+static void ApplyUserValues(Param *p) {
+	vector<Field> fields = ConfigFields(p);
+	for (const auto &kv : userValues) {
+		AssignField(*FindField(fields, kv.first), kv.second);
+	}
+}
+
+static void ConfigError(const string &path, const string &msg) {
+	cerr << "ERROR!: config " << path << ": " << msg << endl;
+	exit(-1);
+}
+
+void Param::LoadJson(const string &path) {
+	ifstream file(path.c_str());
+	if (!file.good()) {
+		ConfigError(path, "cannot open file");
+	}
+	json config;
+	try {
+		config = json::parse(file, nullptr, true, true);	// allow comments
+	} catch (json::parse_error &e) {
+		ConfigError(path, e.what());
+	}
+	if (!config.is_object()) {
+		ConfigError(path, "top level must be a JSON object of {\"parameter\": value}");
+	}
+
+	vector<Field> fields = ConfigFields(this);
+	cout << "Loading NeuroSim config " << path << endl;
+	for (auto it = config.begin(); it != config.end(); ++it) {
+		const string &name = it.key();
+		const json &value = it.value();
+		if (name.empty() || name[0] == '_') continue;	// keys starting with '_' are comments
+		const Field *f = FindField(fields, name);
+		if (f == nullptr) {
+			ConfigError(path, "unknown parameter \"" + name + "\" (run main --dump-config <file> to list all parameters)");
+		}
+		double v = 0;
+		bool ok = false;
+		switch (f->type) {
+			case FIELD_INT:
+				ok = value.is_number_integer();
+				if (ok) v = value.get<long long>();
+				break;
+			case FIELD_DOUBLE:
+				ok = value.is_number();
+				if (ok) v = value.get<double>();
+				break;
+			case FIELD_BOOL:
+				ok = value.is_boolean() || (value.is_number_integer() && (value.get<long long>() == 0 || value.get<long long>() == 1));
+				if (ok) v = value.is_boolean() ? (double) value.get<bool>() : (double) value.get<long long>();
+				break;
+		}
+		if (!ok) {
+			const char *expected = (f->type == FIELD_INT) ? "an integer" : (f->type == FIELD_DOUBLE) ? "a number" : "a boolean";
+			ConfigError(path, "parameter \"" + name + "\" must be " + expected + ", got " + value.dump());
+		}
+		AssignField(*f, v);
+		userValues[name] = v;
+		userSet.insert(name);
+		cout << "    " << name << " = " << value.dump() << endl;
+	}
+}
+
+void Param::SetInt(const string &name, int value) {
+	vector<Field> fields = ConfigFields(this);
+	const Field *f = FindField(fields, name);
+	AssignField(*f, value);
+	userValues[name] = value;
+	userSet.insert(name);
+}
+
+bool Param::IsSet(const string &name) const {
+	return userSet.count(name) > 0;
+}
+
+void Param::DumpJson(const string &path) const {
+	json config;
+	for (const Field &f : ConfigFields(const_cast<Param *>(this))) {
+		switch (f.type) {
+			case FIELD_INT:		config[f.name] = *(int *) f.ptr; break;
+			case FIELD_DOUBLE:	config[f.name] = *(double *) f.ptr; break;
+			case FIELD_BOOL:	config[f.name] = *(bool *) f.ptr; break;
+		}
+	}
+	ofstream file(path.c_str());
+	if (!file.good()) {
+		ConfigError(path, "cannot write file");
+	}
+	file << config.dump(4) << endl;
+}
+
+/***************************************** JSON configuration *****************************************/
+
+
 Param::Param() {
 	/***************************************** user defined design options and parameters *****************************************/
+	/*** These are the defaults. Every value in this block can be overridden by a JSON config (main --config <file>), see LoadJson() ***/
 	operationmode = 2;     		// 1: conventionalSequential (Use several multi-bit RRAM as one synapse)
 								// 2: conventionalParallel (Use several multi-bit RRAM as one synapse)
 
@@ -62,72 +226,76 @@ Param::Param() {
 								// 2: cell.memCellType = Type::RRAM
 								// 3: cell.memCellType = Type::FeFET
 								// 4: cell.memCellType = Type::nvCap
-	
+
 	accesstype = 1;         	// 1: cell.accessType = CMOS_access
 								// 2: cell.accessType = BJT_access
 								// 3: cell.accessType = diode_access
 								// 4: cell.accessType = none_access (Crossbar Array)
-	
+
 	transistortype = 1;     	// 1: inputParameter.transistorType = conventional
-	
+
 	deviceroadmap = 2;      	// 1: inputParameter.deviceRoadmap = HP
 								// 2: inputParameter.deviceRoadmap = LSTP
-								
+
 	// Anni update
 	globalBusType = false;		// false: X-Y Bus
 								// true: H-Tree
-								
+
 	globalBufferType = false;    // false: register file
 								// true: SRAM
 	globalBufferCoreSizeRow = 128;
 	globalBufferCoreSizeCol = 128;
-	
+
 	tileBufferType = false;      // false: register file
 								// true: SRAM
 	tileBufferCoreSizeRow = 32;
 	tileBufferCoreSizeCol = 32;
-	
+
 	peBufferType = false;        // false: register file
 								// true: SRAM
-	
+
 	chipActivation = true;      // false: activation (reLu/sigmoid) inside Tile
 								// true: activation outside Tile
-						 		
+
 	reLu = true;                // false: sigmoid
 								// true: reLu
-								
+
 	novelMapping = true;        // false: conventional mapping (change to false for swin_t)
 								// true: novel mapping
-								
+
 	SARADC = false;              // false: MLSA
 	                            // true: sar ADC
 	currentMode = false;         // false: MLSA use VSA
 	                            // true: MLSA use CSA
 								// use VSA for nvCap
-	
+
 	pipeline = true;            // false: layer-by-layer process --> huge leakage energy in HP
 								// true: pipeline process
 	speedUpDegree = 8;          // 1 = no speed up --> original speed
 								// 2 and more : speed up ratio, the higher, the faster
 								// A speed-up degree upper bound: when there is no idle period during each layer --> no need to further fold the system clock
 								// This idle period is defined by IFM sizes and data flow, the actual process latency of each layer may be different due to extra peripheries
-	
+
 	validated = true;			// false: no calibration factors
 								// true: validated by silicon data (wiring area in layout, gate switching activity, post-layout performance drop...)
-								
+
 	synchronous = true;			// false: asynchronous
 								// true: synchronous, clkFreq will be decided by sensing delay
-								
+
 	/*** algorithm weight range, the default wrapper (based on WAGE) has fixed weight range of (-1, 1) ***/
 	algoWeightMax = 1;
 	algoWeightMin = -1;
-	
+
+	/*** precision of weights and inputs, normally given on the command line by the wrapper ***/
+	synapseBit = 8;
+	numBitInput = 8;
+
 	/*** conventional hardware design options ***/
 	clkFreq = 1e9;                      // Clock frequency
 	temp = 300;                         // Temperature (K)
 
 	technode = 22;					    // Technology node (nm)
-	
+
 	// 1.4 update: Activation implementation option added
 	Activationtype=true; // true: SRAM, False: RRAM
 
@@ -144,43 +312,11 @@ Param::Param() {
 
 	// 1.4 update: buffer parameters : change it if you have to insert buffers
 	buffernumber=0;
-	buffersizeratio=0;		
+	buffersizeratio=0;
 
 	// 1.4 update: new technology node added
-	// recommended buffer/driver sizings for MUX, WLdecoder, switchmatrix are provided for each technology node
+	// recommended buffer/driver sizings for MUX, WLdecoder, switchmatrix are provided for each technology node in Initialize()
 	// sizingfactor_WLdecoder needs to be adjusted to reduce SRAM WL delay
-
-	switch (technode){ 
-		case 22:	sizingfactor_MUX=110; newswitchmatrixsizeratio=14; switchmatrixsizeratio=0.2; break; 
-		case 14:	sizingfactor_MUX=130; switchmatrixsizeratio=0.2;  break;  
-		case 10:	sizingfactor_MUX=80;  switchmatrixsizeratio=0.2;  break;  
-		case 7:		sizingfactor_MUX=60;  switchmatrixsizeratio=0.2;  break;  
-		case 5:		sizingfactor_MUX=50;  switchmatrixsizeratio=0.06; break;  
-		case 3:		sizingfactor_MUX=25;  switchmatrixsizeratio=0.03; break; 
-		case 2:		sizingfactor_MUX=25;  switchmatrixsizeratio=0.1; buffernumber=3; buffersizeratio=3; break;  
-		case 1:		sizingfactor_MUX=30;  switchmatrixsizeratio=0.1; buffernumber=3; buffersizeratio=3; break; 
-	} 
-
-	// 1.4 update: new wire width, barrierthickness
-
-	switch (technode){
-		case 130: 	Metal0=175; Metal1=175; wireWidth=175; barrierthickness=10.0e-9; featuresize = wireWidth*1e-9; break;  
-		case 90: 	Metal0=110; Metal1=110; wireWidth=110; barrierthickness=10.0e-9; featuresize = wireWidth*1e-9; break;  
-		case 65:	Metal0=105; Metal1=105; wireWidth=105; barrierthickness=7.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 45:	Metal0=80; Metal1=80;   wireWidth=80;  barrierthickness=5.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 32:	Metal0=56; Metal1=56;   wireWidth=56;  barrierthickness=4.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 22:	Metal0=40; Metal1=40;   wireWidth=40;  barrierthickness=2.5e-9;  featuresize = wireWidth*1e-9; break; 
-		case 14:	Metal0=32; Metal1=39;   wireWidth=32;  barrierthickness=2.5e-9;  featuresize = wireWidth*1e-9; break;  
-		case 10:	Metal0=22; Metal1=32;   wireWidth=22;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 7:		Metal0=20; Metal1=28.5; wireWidth=20;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 5:		Metal0=15; Metal1=17;   wireWidth=15;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;  
-		case 3:		Metal0=12; Metal1=16;   wireWidth=12;  barrierthickness=1.5e-9;  featuresize = wireWidth*1e-9; break; 
-		case 2:		Metal0=10; Metal1=11.5; wireWidth=10;  barrierthickness=0.5e-9;  featuresize = wireWidth*1e-9; break;  
-		case 1:		Metal0=8;  Metal1=10;   wireWidth=8;   barrierthickness=0.2e-9;  featuresize = wireWidth*1e-9; break;    
-		case -1:	break;	
-		default:	exit(-1); puts("Wire width out of range"); 
-	}
-	
 
 	globalBusDelayTolerance = 0.1;      // to relax bus delay for global H-Tree (chip level: communication among tiles), if tolerance is 0.1, the latency will be relax to (1+0.1)*optimalLatency (trade-off with energy)
 	localBusDelayTolerance = 0.1;       // to relax bus delay for global H-Tree (tile level: communication among PEs), if tolerance is 0.1, the latency will be relax to (1+0.1)*optimalLatency (trade-off with energy)
@@ -209,26 +345,110 @@ Param::Param() {
 
 	sync_data_transfer=0;
 
-	/*** initialize operationMode as default ***/ 
-	
+	/*** option to relax subArray layout ***/
+
+	relaxArrayCellHeight = 0;           // relax ArrayCellHeight or not
+	relaxArrayCellWidth = 0;            // relax ArrayCellWidth or not
+
+	numColMuxed = 8;                    // How many columns share 1 ADC (for eNVM and FeFET) or parallel SRAM
+
+	levelOutput = 128;                   // # of levels of the multilevelSenseAmp output, should be in 2^N forms; e.g. 32 levels --> 5-bit ADC
+	cellBit = 1;                        // precision of memory device
+
+	/*** parameters for SRAM ***/
+	// due the scaling, suggested SRAM cell size above 22nm: 160F^2
+	// SRAM cell size at 14nm: 300F^2
+	// SRAM cell size at 10nm: 400F^2
+	// SRAM cell size at 7nm: 600F^2
+	// (the per-node SRAM cell sizes are set in Initialize())
+	heightInFeatureSizeSRAM = 10;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 28;        // SRAM Cell width in feature size
+	widthSRAMCellNMOS = 2;
+	widthSRAMCellPMOS = 1;
+	widthAccessCMOS = 1;
+
+	minSenseVoltage = 0.1;
+
+	/*** parameters for analog synaptic devices ***/
+	heightInFeatureSize1T1R = 4;        // 1T1R Cell height in feature size
+	widthInFeatureSize1T1R = 12;         // 1T1R Cell width in feature size
+	heightInFeatureSizeCrossbar = 2;    // Crossbar Cell height in feature size
+	widthInFeatureSizeCrossbar = 2;     // Crossbar Cell width in feature size
+
+	resistanceOn = 6e3; // 6e3;               // Ron resistance at Vr in the reported measurement data (need to recalculate below if considering the nonlinearity)
+	resistanceOff = 6e3*17;// 6e3*17;           // Roff resistance at Vr in the reported measurement dat (need to recalculate below if considering the nonlinearity)
+
+	// read voltage is set per technology node in Initialize()
+	readPulseWidth = 10e-9;             // read pulse width in sec
+	accessVoltage = 1.1;                // Gate voltage for the transistor in 1T1R
+	writeVoltage = 2;					// Enable level shifer if writeVoltage > 1.5V
+	chargeDelay = 5e-9;					// Time to transfer charges to Cref (nvCap only)
+
+	/*** Calibration parameters, set in Initialize() if validated ***/
+	alpha = beta = gamma = delta = epsilon = zeta = 0;
+
+	/***************************************** user defined design options and parameters *****************************************/
+}
+
+void Param::Initialize() {
+	/***************************************** Initialization of parameters NO need to modify *****************************************/
+	/*** Defaults that depend on other parameters. Values set explicitly by the user are restored afterwards (ApplyUserValues) ***/
+
+	// 1.4 update: new technology node added
+	// recommended buffer/driver sizings for MUX, WLdecoder, switchmatrix are provided for each technology node
+	// sizingfactor_WLdecoder needs to be adjusted to reduce SRAM WL delay
+
+	switch (technode){
+		case 22:	sizingfactor_MUX=110; newswitchmatrixsizeratio=14; switchmatrixsizeratio=0.2; break;
+		case 14:	sizingfactor_MUX=130; switchmatrixsizeratio=0.2;  break;
+		case 10:	sizingfactor_MUX=80;  switchmatrixsizeratio=0.2;  break;
+		case 7:		sizingfactor_MUX=60;  switchmatrixsizeratio=0.2;  break;
+		case 5:		sizingfactor_MUX=50;  switchmatrixsizeratio=0.06; break;
+		case 3:		sizingfactor_MUX=25;  switchmatrixsizeratio=0.03; break;
+		case 2:		sizingfactor_MUX=25;  switchmatrixsizeratio=0.1; buffernumber=3; buffersizeratio=3; break;
+		case 1:		sizingfactor_MUX=30;  switchmatrixsizeratio=0.1; buffernumber=3; buffersizeratio=3; break;
+	}
+
+	// 1.4 update: new wire width, barrierthickness
+
+	switch (technode){
+		case 130: 	Metal0=175; Metal1=175; wireWidth=175; barrierthickness=10.0e-9; featuresize = wireWidth*1e-9; break;
+		case 90: 	Metal0=110; Metal1=110; wireWidth=110; barrierthickness=10.0e-9; featuresize = wireWidth*1e-9; break;
+		case 65:	Metal0=105; Metal1=105; wireWidth=105; barrierthickness=7.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 45:	Metal0=80; Metal1=80;   wireWidth=80;  barrierthickness=5.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 32:	Metal0=56; Metal1=56;   wireWidth=56;  barrierthickness=4.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 22:	Metal0=40; Metal1=40;   wireWidth=40;  barrierthickness=2.5e-9;  featuresize = wireWidth*1e-9; break;
+		case 14:	Metal0=32; Metal1=39;   wireWidth=32;  barrierthickness=2.5e-9;  featuresize = wireWidth*1e-9; break;
+		case 10:	Metal0=22; Metal1=32;   wireWidth=22;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 7:		Metal0=20; Metal1=28.5; wireWidth=20;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 5:		Metal0=15; Metal1=17;   wireWidth=15;  barrierthickness=2.0e-9;  featuresize = wireWidth*1e-9; break;
+		case 3:		Metal0=12; Metal1=16;   wireWidth=12;  barrierthickness=1.5e-9;  featuresize = wireWidth*1e-9; break;
+		case 2:		Metal0=10; Metal1=11.5; wireWidth=10;  barrierthickness=0.5e-9;  featuresize = wireWidth*1e-9; break;
+		case 1:		Metal0=8;  Metal1=10;   wireWidth=8;   barrierthickness=0.2e-9;  featuresize = wireWidth*1e-9; break;
+		case -1:	break;
+		default:	puts("Wire width out of range"); exit(-1);
+	}
+
+	/*** initialize operationMode as default ***/
+
 	// 1.4 update: move the operaion mode up
 
 	conventionalParallel = 0;
 	conventionalSequential = 0;
-	BNNparallelMode = 0;                
-	BNNsequentialMode = 0;              
-	XNORsequentialMode = 0;          
-	XNORparallelMode = 0;         
+	BNNparallelMode = 0;
+	BNNsequentialMode = 0;
+	XNORsequentialMode = 0;
+	XNORparallelMode = 0;
 	switch(operationmode) {
-		case 6:	    XNORparallelMode = 1;               break;     
-		case 5:	    XNORsequentialMode = 1;             break;     
-		case 4:	    BNNparallelMode = 1;                break;     
-		case 3:	    BNNsequentialMode = 1;              break;     
-		case 2:	    conventionalParallel = 1;           break;     
-		case 1:	    conventionalSequential = 1;         break;     
+		case 6:	    XNORparallelMode = 1;               break;
+		case 5:	    XNORsequentialMode = 1;             break;
+		case 4:	    BNNparallelMode = 1;                break;
+		case 3:	    BNNsequentialMode = 1;              break;
+		case 2:	    conventionalParallel = 1;           break;
+		case 1:	    conventionalSequential = 1;         break;
 		default:	printf("operationmode ERROR\n");	exit(-1);
 	}
-	
+
 	/*** parallel read ***/
 	parallelRead = 0;
 	if(conventionalParallel || BNNparallelMode || XNORparallelMode) {
@@ -243,112 +463,71 @@ Param::Param() {
 		numRowParallel = 1;
 	}
 
-	/*** option to relax subArray layout ***/
-
-	relaxArrayCellHeight = 0;           // relax ArrayCellHeight or not
-	relaxArrayCellWidth = 0;            // relax ArrayCellWidth or not
-
-	numColMuxed = 8;                    // How many columns share 1 ADC (for eNVM and FeFET) or parallel SRAM
-	
-	// 1.4 update: handle the exception for conventionalsequential case
-	// 1.4 update 230615
-	if ((conventionalSequential == 1 || conventionalSequential == 3 || conventionalSequential == 5 ) && (memcelltype==1))
-	{
-	numColMuxed=numColPerSynapse;
-	}
-	
-	levelOutput = 128;                   // # of levels of the multilevelSenseAmp output, should be in 2^N forms; e.g. 32 levels --> 5-bit ADC
-	cellBit = 1;                        // precision of memory device 
 	// 1.4 update: dummy column sharing - how many senseamplfiers share one dummny columns?
 	// dummy column sharing should not be high, since it could change the column cap of the dummy column.
 	// In order for the dummy column to serve as a reference, the column caps of the dummy & main column should be matched closely
 	dumcolshared = levelOutput;
 
-	/*** parameters for SRAM ***/
-	// due the scaling, suggested SRAM cell size above 22nm: 160F^2
-	// SRAM cell size at 14nm: 300F^2
-	// SRAM cell size at 10nm: 400F^2
-	// SRAM cell size at 7nm: 600F^2
-	heightInFeatureSizeSRAM = 10;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 28;        // SRAM Cell width in feature size  
-	widthSRAMCellNMOS = 2;                            
-	widthSRAMCellPMOS = 1;
-	widthAccessCMOS = 1;
-
 	// 1.4 update : SRAM size update
 
 	if (technode>14){
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 10;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 28;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 10;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 28;        // SRAM Cell width in feature size
 	}
-	else if (technode==14){ // Samsung 14 nm 
-	widthSRAMCellNMOS = 1;                            
+	else if (technode==14){ // Samsung 14 nm
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 10.6;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 30.8;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 10.6;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 30.8;        // SRAM Cell width in feature size
 	}
-	else if (technode==10){ // TSMC 10 nm 
-	widthSRAMCellNMOS = 1;                            
+	else if (technode==10){ // TSMC 10 nm
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 12.8;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 31.25;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 12.8;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 31.25;        // SRAM Cell width in feature size
 	}
 	else if (technode==7){ // TSMC IEDM 2016
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 16;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 34.43;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 16;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 34.43;        // SRAM Cell width in feature size
 	}
 	else if (technode==5){ // IRDS
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 19.2;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 43.75;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 19.2;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 43.75;        // SRAM Cell width in feature size
 	}
 	else if (technode==3){ // IRDS
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 30;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 68.26;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 30;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 68.26;        // SRAM Cell width in feature size
 	}
 	else if (technode==2){ // IRDS
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 42;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 120;// 111.42;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 42;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 120;// 111.42;        // SRAM Cell width in feature size
 	}
 	else if (technode==1){ // IRDS
-	widthSRAMCellNMOS = 1;                            
+	widthSRAMCellNMOS = 1;
 	widthSRAMCellPMOS = 1;
 	widthAccessCMOS = 1;
-	heightInFeatureSizeSRAM = 80;        // SRAM Cell height in feature size  
-	widthInFeatureSizeSRAM = 144;        // SRAM Cell width in feature size  
+	heightInFeatureSizeSRAM = 80;        // SRAM Cell height in feature size
+	widthInFeatureSizeSRAM = 144;        // SRAM Cell width in feature size
 	}
 
-
-	minSenseVoltage = 0.1;
-	
-	/*** parameters for analog synaptic devices ***/
-	heightInFeatureSize1T1R = 4;        // 1T1R Cell height in feature size
-	widthInFeatureSize1T1R = 12;         // 1T1R Cell width in feature size
-	heightInFeatureSizeCrossbar = 2;    // Crossbar Cell height in feature size
-	widthInFeatureSizeCrossbar = 2;     // Crossbar Cell width in feature size
-	
-	resistanceOn = 6e3; // 6e3;               // Ron resistance at Vr in the reported measurement data (need to recalculate below if considering the nonlinearity)
-	resistanceOff = 6e3*17;// 6e3*17;           // Roff resistance at Vr in the reported measurement dat (need to recalculate below if considering the nonlinearity)
-	maxConductance = (double) 1/resistanceOn;
-	minConductance = (double) 1/resistanceOff;
-	
-	// 230920 update 
+	// 230920 update
 	// read voltage needed for mux energy calculation - read voltage is fixed for Neurosim1.4, due to the assumptions for the ADC modeling equation (refer to manual for more information)
 	if (technode == 130) {readVoltage=0.58;}
 	else if (technode == 90) {readVoltage=0.58;}
@@ -357,26 +536,21 @@ Param::Param() {
 	else if (technode == 32) {readVoltage=0.51;}
 	else if (technode == 22) {readVoltage=0.55;}
 	else if (technode == 14) {readVoltage=0.277;}
-	else if (technode == 10) {readVoltage=0.28;} 
+	else if (technode == 10) {readVoltage=0.28;}
 	else if (technode == 7) {readVoltage=0.264;}
 	else if (technode == 5) {readVoltage=0.253;}
 	else if (technode == 3) {readVoltage=0.248;}
 	else if (technode == 2) {readVoltage=0.28;}
 	else if (technode == 1) {readVoltage=0.272;}
 
-	readPulseWidth = 10e-9;             // read pulse width in sec
-	accessVoltage = 1.1;                // Gate voltage for the transistor in 1T1R
 	resistanceAccess = resistanceOn*IR_DROP_TOLERANCE;            // resistance of access CMOS in 1T1R
-	writeVoltage = 2;					// Enable level shifer if writeVoltage > 1.5V
-	
+
 	// 20250206 update
 	if (memcelltype == 4) {		// for cap array
 		heightInFeatureSize1T1R = 2;       // 1T1R Cell height in feature size
 		widthInFeatureSize1T1R = 2;        // 1T1R Cell width in feature size
 		resistanceOn = 1e20;               // Ron resistance at Vr in the reported measurement data (need to recalculate below if considering the nonlinearity)
 		resistanceOff = 1e20*25;        // Roff resistance = Ron * onoff ratio
-		maxConductance = (double) 1/resistanceOn;
-		minConductance = (double) 1/resistanceOff;
 		readVoltage = 0.06;	                // On-chip read voltage for memory cell
 		accessVoltage = 0.06;                // Gate voltage for the transistor in 1T1R
 		chargeDelay = 5e-9;				// Time to transfer charges to Cref
@@ -387,23 +561,23 @@ Param::Param() {
 		alpha = 1.44;	// wiring area of level shifter
 		beta = 1.4;  	// latency factor of sensing cycle
 		gamma = 0.5; 	// switching activity of DFF in shifter-add and accumulator
-		delta = 0.15; 	// switching activity of adder 
+		delta = 0.15; 	// switching activity of adder
 		epsilon = 0.05; // switching activity of control circuits
 		zeta = 1.22; 	// post-layout energy increase
-	}		
-	
-	/***************************************** user defined design options and parameters *****************************************/
-	
-	
-	
-	/***************************************** Initialization of parameters NO need to modify *****************************************/
-	
+	}
+
+	/*** values set explicitly in the JSON config or on the command line take precedence over the defaults above ***/
+	ApplyUserValues(this);
+
+	maxConductance = (double) 1/resistanceOn;
+	minConductance = (double) 1/resistanceOff;
+
 	if (memcelltype == 1) {
 		cellBit = 1;             // force cellBit = 1 for all SRAM cases
-	} 
-	
+	}
 
-	
+
+
 	/*** Initialize interconnect wires ***/
 
 	// 1.4 update: wirewidth
@@ -442,7 +616,7 @@ Param::Param() {
 	} else if ((8 <= wireWidth) &&  (wireWidth < 10)){
 		AR = 3.00; Rho = 7.87*1e-8; 
 	} else {
-		exit(-1); puts("Wire width out of range"); 
+		puts("Wire width out of range"); exit(-1); 
 	}
 	
 	Rho = Rho * 1 / (1- ( (2*AR*wireWidth + wireWidth)*barrierthickness / (AR*pow(wireWidth,2) ) ));
@@ -483,7 +657,7 @@ Param::Param() {
 	} else if ((8 <= Metal0) &&  (Metal0< 10)){
 		AR_Metal0 = 3.00; Rho_Metal0 = 7.87*1e-8; 
 	} else {
-		exit(-1); puts("Wire width out of range"); 
+		puts("Wire width out of range"); exit(-1); 
 	}
 	
 	Rho_Metal0 = Rho_Metal0 * 1 / (1- ( (2*AR_Metal0*Metal0 + Metal0)*barrierthickness / (AR_Metal0*pow(Metal0,2) ) ));
@@ -525,7 +699,7 @@ Param::Param() {
 	} else if ((8 <= Metal1) &&  (Metal1 < 10)){
 		AR_Metal1 = 3.00; Rho_Metal1 = 7.87*1e-8; 
 	} else {
-		exit(-1); puts("Wire width out of range"); 
+		puts("Wire width out of range"); exit(-1); 
 	}
 
 	Rho_Metal1 = Rho_Metal1 * 1 / (1- ( (2*AR_Metal1*Metal1 + Metal1)*barrierthickness / (AR_Metal1*pow(Metal1,2) ) ));
@@ -559,4 +733,3 @@ Param::Param() {
 	}
 	/***************************************** Initialization of parameters NO need to modify *****************************************/
 }
-

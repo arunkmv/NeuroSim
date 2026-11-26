@@ -1,0 +1,4 @@
+{
+    "_comment": "RRAM device from a cell file. Keys that are not set here take their default values (see default.json).",
+    "cell": "config/memory_cells/rram_neurosim_default.cell.yaml"
+}

@@ -1,4 +1,3 @@
-import ast
 import argparse
 import os
 import torch
@@ -9,6 +8,7 @@ from subprocess import call
 from pytorch_quantization.utils import misc, hook
 from quantize import quantize_model, evaluate
 from dataset import get_imagenet, get_cifar10, get_cifar100
+from neurosim_config import load_config, check_neurosim_config, ConfigError
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -33,35 +33,8 @@ def parse_args():
     parser.add_argument('--hardware',type=int, default=1, help='run hardware inference simulation')
     parser.add_argument('--ppa', type=int, default=1, help='run power, performance, and area analysis (C++)')
     parser.add_argument('--num_batches', type=int, default=-1, help='number of batches to run in hardware inference simulation, -1 for full dataset')
-    parser.add_argument('--sub_array', type=str, default="[128, 128]", help='size of subArray (e.g. 128x128)')
-    parser.add_argument('--parallel_read', type=int, default=128, help='number of rows read in parallel (<= subArray e.g. 32)')
-    parser.add_argument('--weight_precision', type=int, default=8, help='number of bits to quantize the weights to (integer)')
-    parser.add_argument('--input_precision', type=int, default=8, help='number of bits to quantize the inputs to (integer)')
-    parser.add_argument('--dac_precision', type=int, default=1, help='DAC precision (e.g. 1-bit)')
-    parser.add_argument('--adc_precision', type=int, default=7, help='ADC precision (e.g. 7-bit)')
-    parser.add_argument('--bitcell', type=int, default=1, help='cell precision (e.g. 4-bit/cell)')
-    parser.add_argument('--mem_type', type=str, default='resistive', help='memory cell type: resisitive | capacitive')
-    parser.add_argument('--off_state', type=float, default=6e-3, help='device off state (conductance (S) or capacitance (F))')
-    parser.add_argument('--on_state', type=float, default=6e-3*17, help='device on conductance')
-    parser.add_argument('--mem_states_file', type=str, default="mem_states.csv", help='path to .csv file containing mean and std for each memory state')
-    parser.add_argument('--vdd', type=float, default=1, help='supply voltage')
-    parser.add_argument('--read_noise', type=float, default=0.0, help='std of conductance read noise, derive from SPICE or experiment, or use to test reliability')
-    parser.add_argument('--output_noise', type=float, default=0.0, help='std of output voltage noise, derive from SPICE or experiment, or use to test reliability')
-    # set output_noise=-1 to load the output std from external csv
-    # set mean with relative deviation and std with relative value
-    parser.add_argument('--output_noise_file', type=str, default="", help='path and file to saved output std')
-
-    # TODO:
-    # if do not run the device retention, set t=0, v=0
-    parser.add_argument('--t', type=float, default=1, help='retention time')
-    parser.add_argument('--v', type=float, default=0.00, help='drift coefficient')
-    parser.add_argument('--v_list', type=str, default="[0.005,0.005,0.005,0.005,0.005,0.005,0.005,0.005]", help='drift coefficient')
-    parser.add_argument('--detect', type=int, default=0, help='if 1, fixed-direction drift, if 0, random drift')
-    parser.add_argument('--target', type=float, default=0.0, help='drift target for fixed-direction drift, range 0-1')
-
-    # stuck at fault parameters
-    parser.add_argument('--rate_stuck_0', type=float, default=0.00, help='rate of cells stuck at 0, range 0-1, default 0')
-    parser.add_argument('--rate_stuck_1', type=float, default=0.00, help='rate of cells stuck at 1, range 0-1, default 0')
+    # all other hardware parameters (subarray, precisions, device, noise, drift, NeuroSim) are set in the config file
+    parser.add_argument('--config', type=str, default='./config/default.json', help='hardware configuration (JSON), see config/default.json')
 
     # TensorRT quantization parameters
     parser.add_argument("--input_calib_method",  type=str, default='max', help='histogram or max')
@@ -76,9 +49,14 @@ def parse_args():
     
     args = parser.parse_args()
 
-    # Convert string lists to actual lists
-    args.sub_array = ast.literal_eval(args.sub_array)
-    args.v_list = ast.literal_eval(args.v_list)
+    # Load the hardware configuration: the simulation parameters become attributes of args,
+    # the NeuroSim parameters are written to the trace directory by hook.make_records
+    try:
+        simulation, args.neurosim, args.config_notes = load_config(args.config)
+    except ConfigError as e:
+        parser.error(str(e))
+    for key, value in simulation.items():
+        setattr(args, key, value)
     return args
 
 
@@ -97,6 +75,8 @@ def main():
     for key, value in vars(args).items():
         misc.logger.info(f"{key}: {value}")
     misc.logger.info("========================================")
+    for note in args.config_notes:
+        misc.logger.info(f"config note: {note}")
 
     args.logger = misc.logger.info
 
@@ -120,8 +100,17 @@ def main():
     if args.num_batches == -1:
         args.num_batches = len(data_loader_test)
 
-    # Create layer_record directory and NetWork.csv
+    # Create layer_record directory, NetWork.csv and the NeuroSim config
     hook.make_records(args)
+    if args.ppa:
+        # catch config errors now rather than after the inference run
+        if os.path.exists(hook.neurosim_executable()):
+            try:
+                check_neurosim_config(hook.neurosim_executable(), hook.neurosim_config_path(args))
+            except ConfigError as e:
+                raise SystemExit(f"ERROR: {e}")
+        else:
+            misc.logger.info(f"WARNING: {hook.neurosim_executable()} not found, build it with make in NeuroSIM/")
     args.hook = True
     args.write_network = True
 

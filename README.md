@@ -19,12 +19,9 @@ This version introduces significant improvements to the inference engine for com
 
 ### 3. New Memory Technology Support
 - **Non-volatile Capacitive Memory (nvCap-CIM)**: Full support for charge-based computation
-- Configure nvCap parameters in `Param.cpp`:
-  ```
-  memcelltype = 4;
-  accesstype = 4;
-  chargeDelay = 5e-9;
-  // Other parameters (lines 374 - 382)
+- Configure nvCap in the hardware config (see `config/capacitive_example.json`): `"mem_type": "capacitive"` in `simulation` selects `memcelltype` 4, and the `neurosim` section sets the other nvCap parameters:
+  ```json
+  "neurosim": { "accesstype": 4, "chargeDelay": 5e-9 }
   ```
 
 ### 4. Performance Improvements
@@ -93,76 +90,147 @@ This script will download and organize the ImageNet dataset in the correct forma
 
 ## Running Examples
 
+All hardware parameters are set in a JSON config file passed with `--config` (default: `config/default.json`). The command line only selects the workload and the run.
+
 ```bash
-# Example 1: VGG8 on CIFAR-10 with resistive memory
-python inference.py --dataset cifar10 --model vgg8 --hardware 1 --bitcell 1 \
-    --sub_array "[128,128]" --mem_type "resistive" --mem_states_file "mem_states.csv" \
-    --adc_precision 7
+# Example 1: VGG8 on CIFAR-10 with resistive memory (config/default.json)
+python inference.py --dataset cifar10 --model vgg8 --hardware 1
 
 # Example 2: ResNet18 on CIFAR-100 with capacitive memory
-python inference.py --dataset cifar100 --model resnet18 --hardware 1 --bitcell 1 \
-    --sub_array "[128,128]" --mem_type "capacitive" --mem_states_file "" \
-    --off_state 1e-15 --on_state 1e-14
+python inference.py --dataset cifar100 --model resnet18 --hardware 1 --config config/capacitive_example.json
 
 # Example 3: ResNet50 on ImageNet with capacitive memory and read noise
-python inference.py --dataset imagenet --model resnet50 --hardware 1 --bitcell 1 \
-    --sub_array "[128,128]" --mem_type "capacitive" --mem_states_file "" \
-    --read_noise 0.1
+python inference.py --dataset imagenet --model resnet50 --hardware 1 --config config/capacitive_read_noise_example.json
+
+# Example 4: RRAM device described by a memory cell file
+python inference.py --dataset cifar10 --model vgg8 --hardware 1 --config config/rram_cell_example.json
 ```
 
-## Parameter Reference
+## Hardware Configuration
 
-### Memory Configuration Parameters
+A config file has up to three sections. Keys that are not set take their default values, so a config only needs the values you change. `config/default.json` lists every default.
+
+```json
+{
+    "cell": "config/memory_cells/rram_neurosim_default.cell.yaml",
+    "simulation": { "adc_precision": 5, "bitcell": 2 },
+    "neurosim": { "technode": 22, "pipeline": true }
+}
+```
+
+| Section | Contents |
+|---------|----------|
+| `cell` | Optional path to a memory cell file (device parameters), see [Memory Cell Files](#memory-cell-files) |
+| `simulation` | Hardware parameters of the Python accuracy simulation, see the tables below |
+| `neurosim` | Parameters of the C++ PPA simulator (`NeuroSIM/Param.cpp`), see [NeuroSim Parameters](#neurosim-parameters) |
+
+Every value has a single source, so the accuracy and the PPA simulations always model the same hardware. The NeuroSim parameters below are derived from `simulation` (or from the cell file). Setting them in `neurosim` as well is an error unless the value is the same.
+
+| NeuroSim parameter | Derived from |
+|--------------------|--------------|
+| `synapseBit`, `numBitInput` | `weight_precision`, `input_precision` |
+| `numRowSubArray`, `numColSubArray` | `sub_array` |
+| `numRowParallel` | `parallel_read` |
+| `cellBit` | `bitcell` |
+| `levelOutput` | 2^`adc_precision` |
+| `memcelltype` = 4 (nvCap) | `mem_type` = `"capacitive"` |
+
+Keys starting with `_` are comments. Paths in the config are relative to the repository root. `inference.py` writes the resolved NeuroSim parameters to `layer_record_<model>/neurosim_config.json` and checks them with NeuroSim before the inference run starts.
+
+### Memory Configuration Parameters (`simulation`)
 | Parameter | Description | Example Values |
 |-----------|-------------|----------------|
-| `--mem_type` | Memory cell type (resistive/capacitive) | "resistive", "capacitive" |
-| `--bitcell` | Cell precision (bits per cell) | 1, 2, 4 |
-| `--sub_array` | Size of subArray (e.g. [128, 128]) | "[128, 128]", "[64, 64]" |
-| `--parallel_read` | Number of rows read in parallel | 128, 64, 32 |
+| `mem_type` | Memory cell type (resistive/capacitive) | "resistive", "capacitive" |
+| `bitcell` | Cell precision (bits per cell) | 1, 2, 4 |
+| `sub_array` | Size of subArray [rows, columns] | [128, 128], [64, 64] |
+| `parallel_read` | Number of rows read in parallel | 128, 64, 32 |
 
-### Memory State Parameters
+### Memory State Parameters (`simulation`)
 | Parameter | Description | Usage |
 |-----------|-------------|-------|
-| `--mem_states_file` | Path to CSV with memory state characteristics | "mem_states.csv" |
-| `--off_state` | Device off state (conductance (S) or capacitance (F)) | 1e-15 |
-| `--on_state` | Device on conductance/capacitance | 25e-15 |
+| `mem_states_file` | Path to CSV with memory state characteristics | "mem_states.csv" |
+| `off_state` | Device off state (conductance (S) or capacitance (F)) | 1e-15 |
+| `on_state` | Device on conductance/capacitance | 25e-15 |
+| `vdd` | Supply voltage | 1.0 |
 
-**Note**: For `--mem_states_file`, you can:
+**Note**: For `mem_states_file`, you can:
 - Provide a path to a CSV file with detailed memory state definitions
 - Set to empty string (`""`) to use the `off_state` and `on_state` parameters instead
 
-### Noise Modeling Parameters
+### Noise Modeling Parameters (`simulation`)
 | Parameter | Description | Usage |
 |-----------|-------------|-------|
-| `--read_noise` | Standard deviation of conductance read noise | 0.0, 0.1 |
-| `--output_noise` | Standard deviation of output voltage noise | 0.0, 0.1 |
-| `--output_noise_file` | Path to CSV with output noise statistics | "output_noise.csv" |
+| `read_noise` | Standard deviation of conductance read noise | 0.0, 0.1 |
+| `output_noise` | Standard deviation of output voltage noise | 0.0, 0.1 |
+| `output_noise_file` | Path to CSV with output noise statistics | "output_noise.csv" |
 
-**Note**: For `--output_noise`:  
+**Note**: For `output_noise`:  
 - Set to a positive value for uniform noise distribution
-- Set to `-1` to load the output statistics from the file specified by `--output_noise_file`
+- Set to `-1` to load the output statistics from the file specified by `output_noise_file`
 
-### Reliability Parameters
+### Reliability Parameters (`simulation`)
 | Parameter | Description | Usage |
 |-----------|-------------|-------|
-| `--t` | Retention time | 1, 1000, 1e6 |
-| `--v` | Drift coefficient | 0.00, 0.01 |
-| `--detect` | Drift direction (0: random, 1: fixed) | 0, 1 |
-| `--target` | Drift target for fixed direction | 0.0, 0.5, 1.0 |
-| `--rate_stuck_0` | Rate of cells stuck at 0 | 0.00, 0.01 |
-| `--rate_stuck_1` | Rate of cells stuck at 1 | 0.00, 0.01 |
+| `t` | Retention time | 1, 1000, 1e6 |
+| `v` | Drift coefficient | 0.00, 0.01 |
+| `v_list` | Drift coefficient per memory state | [0.005, 0.005, ...] |
+| `detect` | Drift direction (0: random, 1: fixed) | 0, 1 |
+| `target` | Drift target for fixed direction | 0.0, 0.5, 1.0 |
+| `rate_stuck_0` | Rate of cells stuck at 0 | 0.00, 0.01 |
+| `rate_stuck_1` | Rate of cells stuck at 1 | 0.00, 0.01 |
 
 ### Quantization Parameters
 | Parameter | Description | Usage |
 |-----------|-------------|-------|
-| `--weight_precision` | Bits for weight quantization | 8, 6, 4 |
-| `--input_precision` | Bits for input quantization | 8, 6, 4 |
-| `--dac_precision` | DAC precision | 1, 4, 8 |
-| `--adc_precision` | ADC precision | 7, 5, 3 |
-| `--input_calib_method` | Input calibration method | "max", "histogram" |
-| `--weight_calib_method` | Weight calibration method | "max", "histogram" |
+| `weight_precision` (`simulation`) | Bits for weight quantization | 8, 6, 4 |
+| `input_precision` (`simulation`) | Bits for input quantization | 8, 6, 4 |
+| `dac_precision` (`simulation`) | DAC precision | 1, 4, 8 |
+| `adc_precision` (`simulation`) | ADC precision | 7, 5, 3 |
+| `--input_calib_method` (command line) | Input calibration method | "max", "histogram" |
+| `--weight_calib_method` (command line) | Weight calibration method | "max", "histogram" |
 
 **Note: dac_precision is only supported in the software backbone (inference accuracy simulations). All PPA simulations will use bit-serial mode regardless of what dac_precision is set to.**
+
+Every parameter is described in [`config/README.md`](config/README.md).
+
+### NeuroSim Parameters
+
+The `neurosim` section overrides the defaults in `NeuroSIM/Param.cpp` without recompiling. The design options (`operationmode`, `memcelltype`, `accesstype`, `deviceroadmap`, bus and buffer types, `SARADC`, `currentMode`, `pipeline`, `speedUpDegree`, `synchronous`, `clkFreq`, `temp`, `technode`, `inputtoggle`, ...) are documented in `Param.cpp`. To list every parameter with its resolved value:
+
+```bash
+./NeuroSIM/main --config config.json --dump-config all.json --check-config
+```
+
+Some defaults depend on `technode` or `memcelltype` (driver sizing, switch matrix ratios, SRAM cell size, `readVoltage`, the nvCap cell values) and on `levelOutput` (`dumcolshared`). They are recomputed when those change, unless you set them explicitly. For this reason `config/default.json` does not list them. Unknown parameters and wrong types are rejected.
+
+NeuroSim can also be run directly with a flat JSON object of these parameters:
+
+```bash
+./NeuroSIM/main --config params.json ./NeuroSIM/NetWork_vgg8.csv 8 8 128 128 <weight/input file pairs>
+python neurosim_config.py config/my_config.json > params.json   # resolve an inference.py config
+```
+
+### Memory Cell Files
+
+A cell file describes the memory device in the NVSim/NVMExplorer format (`-Key: value` lines, `#` comments), as used by CiMLoop and hwcomponents-neurosim. Examples are in `config/memory_cells/`. Keys that a cell file does not set keep their defaults. The cell file maps to these parameters:
+
+| Cell file key | Parameter |
+|---------------|-----------|
+| `-MemCellType` | `memcelltype`: SRAM, RRAM (memristor; PCRAM and STT-MRAM are modeled as RRAM), FeFET, nvCap |
+| `-CellArea (F^2)`, `-CellAspectRatio` (height/width) | cell height and width (SRAM, 1T1R, or crossbar), or set `-CellHeight (F)` and `-CellWidth (F)` |
+| `-AccessType` | `accesstype`: CMOS, BJT, diode, None (not used for SRAM) |
+| `-DeviceRoadmap -1LP 1HP 2LSTP` | `deviceroadmap` (LP is not available in NeuroSim 1.5) |
+| `-ResistanceOn (ohm)`, `-ResistanceOff (ohm)` (or `...AtReadVoltage`) | `resistanceOn`, `resistanceOff`, and `simulation.on_state` = 1/Ron, `off_state` = 1/Roff |
+| `-CapacitanceOn (F)`, `-CapacitanceOff (F)`, `-ChargeDelay (ns)` (nvCap) | on/off ratio, `chargeDelay`, and `simulation.on_state`/`off_state` |
+| `-AccessCMOSWidth (F)` | `widthAccessCMOS`: access transistor width of SRAM and 1T1R cells (NeuroSim derives the 1T1R access resistance from it) |
+| `-SRAMCellNMOSWidth (F)`, `-SRAMCellPMOSWidth (F)`, `-MinSenseVoltage (mV)` | SRAM transistor sizes and sense voltage |
+| `-ReadMode` | `currentMode` (current or voltage sense amplifier) |
+| `-ReadPulse (ns)`, `-AccessVoltage (V)`, `-SetVoltage (V)` | `readPulseWidth`, `accessVoltage`, `writeVoltage` |
+
+The cell file also sets `simulation.mem_type`, so a config with a cell file must not set `mem_type`, `on_state`, or `off_state` to other values. The remaining keys are ignored, and `inference.py` logs which ones:
+- `-ReadVoltage (V)`: NeuroSim fixes the read voltage per technology node for its ADC model. Set `neurosim.readVoltage` to override it.
+- `-AccessTransistorResistance (ohm)`: NeuroSim computes it from `-AccessCMOSWidth (F)`. Without a width, it sizes the 1T1R access transistor for 0.25 x the on resistance, and stops with an error if that transistor is wider than the cell.
+- Write energies and pulses, and the hwcomponents calibration multipliers.
 
 ## Adding Custom Models
 

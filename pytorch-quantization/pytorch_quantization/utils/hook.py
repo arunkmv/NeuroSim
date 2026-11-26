@@ -1,5 +1,6 @@
 #from modules.quantize import quantize, quantize_grad, QConv2d, QLinear, RangeBN
 import os
+import json
 import torch.nn as nn
 import shutil
 import numpy as np
@@ -49,6 +50,12 @@ def write_layer(self, input2d, weight2d):
     np.savetxt(weight_file_name, cell_value, delimiter=",",fmt='%s')
 
 
+def neurosim_executable():
+    return './NeuroSIM/main.exe' if os.name == 'nt' else './NeuroSIM/main'
+
+def neurosim_config_path(args):
+    return './layer_record_'+str(args.model)+'/neurosim_config.json'
+
 def make_records(args):
     # create layer record directory
     if not os.path.exists('./layer_record_'+str(args.model)):
@@ -57,9 +64,13 @@ def make_records(args):
     if os.path.exists('./layer_record_'+str(args.model)+'/trace_command.sh'):
         os.remove('./layer_record_'+str(args.model)+'/trace_command.sh')
 
+    # NeuroSim parameters resolved from the config file (see neurosim_config.py)
+    with open(neurosim_config_path(args), "w") as f:
+        json.dump(args.neurosim, f, indent=4)
+        f.write('\n')
+
     f = open('./layer_record_'+str(args.model)+'/trace_command.sh', "w")
-    simulator = './NeuroSIM/main.exe' if os.name == 'nt' else './NeuroSIM/main'
-    f.write(simulator+' ./NeuroSIM/NetWork_'+str(args.model)+'.csv '+str(args.weight_precision)+' '+str(args.input_precision)+' '+str(args.sub_array[0])+' '+str(args.parallel_read)+' ')
+    f.write(neurosim_executable()+' --config '+neurosim_config_path(args)+' ./NeuroSIM/NetWork_'+str(args.model)+'.csv '+str(args.weight_precision)+' '+str(args.input_precision)+' '+str(args.sub_array[0])+' '+str(args.parallel_read)+' ')
     f.close()
 
     # remove existing NetWork.csv

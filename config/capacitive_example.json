@@ -1,0 +1,12 @@
+{
+    "_comment": "Capacitive memory (nvCap, memcelltype 4) with uniformly spaced memory states.",
+    "simulation": {
+        "mem_type": "capacitive",
+        "mem_states_file": "",
+        "off_state": 1e-15,
+        "on_state": 1e-14
+    },
+    "neurosim": {
+        "accesstype": 4
+    }
+}

@@ -142,6 +142,8 @@ void ProcessingUnitInitialize(SubArray *& subArray, InputParameter& inputParamet
 	} else {
 		cell.heightInFeatureSize = (cell.accessType==CMOS_access)? param->heightInFeatureSize1T1R : param->heightInFeatureSizeCrossbar;         // Cell height in feature size
 		cell.widthInFeatureSize = (cell.accessType==CMOS_access)? param->widthInFeatureSize1T1R : param->widthInFeatureSizeCrossbar;            // Cell width in feature size
+		// 1T1R access transistor width set in the config (e.g. -AccessCMOSWidth of a cell file), otherwise SubArray derives it from resistanceOn
+		if (param->IsSet("widthAccessCMOS")) cell.widthAccessCMOS = param->widthAccessCMOS;
 	} 
 
 	subArray->XNORparallelMode = param->XNORparallelMode;               

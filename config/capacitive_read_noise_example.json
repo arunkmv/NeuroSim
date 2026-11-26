@@ -1,0 +1,11 @@
+{
+    "_comment": "Capacitive memory (nvCap, memcelltype 4) with conductance read noise.",
+    "simulation": {
+        "mem_type": "capacitive",
+        "mem_states_file": "",
+        "read_noise": 0.1
+    },
+    "neurosim": {
+        "accesstype": 4
+    }
+}

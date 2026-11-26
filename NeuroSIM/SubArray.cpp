@@ -378,8 +378,13 @@ void SubArray::Initialize(int _numRow, int _numCol, double _unitWireRes){  //ini
 	else if (cell.memCellType == Type::RRAM || cell.memCellType == Type::FeFET) {
 		if (cell.accessType == CMOS_access) {	// 1T1R
 
+			if (param->IsSet("widthAccessCMOS")) {	// access CMOS width set in the config: get its resistance (inverse of the width calculation below)
+				cell.resCellAccess = CalculateOnResistance(((tech.featureSize <= 14*1e-9)? 2:1)*tech.featureSize, NMOS, inputParameter.temperature, tech) * LINEAR_REGION_RATIO / cell.widthAccessCMOS;
+				cell.resistanceAccess = cell.resCellAccess;
+			} else {
 			cell.resCellAccess = cell.resistanceOn * IR_DROP_TOLERANCE;    //calculate access CMOS resistance
 			cell.widthAccessCMOS = CalculateOnResistance(((tech.featureSize <= 14*1e-9)? 2:1)*tech.featureSize, NMOS, inputParameter.temperature, tech) * LINEAR_REGION_RATIO / cell.resCellAccess;   //get access CMOS width
+			}
 			double widthAccessInFeatureSize = cell.widthAccessCMOS;
 			if (tech.featureSize <= 14 * 1e-9){			
 				widthAccessInFeatureSize = ((cell.widthAccessCMOS-1) * tech.PitchFin + tech.widthFin) / tech.featureSize;  //convert #fin to F

@@ -65,19 +65,60 @@ int main(int argc, char * argv[]) {
     auto start = chrono::high_resolution_clock::now();
     
     gen.seed(0);
-    
+
+    // strip the optional flags, the remaining arguments are positional
+    // --check-config only validates the config (no network or layer files needed)
+    string configFile, dumpFile;
+    bool checkConfig = false;
+    vector<string> args;
+    for (int i = 1; i < argc; i++) {
+        string arg = argv[i];
+        if ((arg == "--config" || arg == "--dump-config") && i + 1 < argc) {
+            (arg == "--config" ? configFile : dumpFile) = argv[++i];
+        } else if (arg == "--check-config") {
+            checkConfig = true;
+        } else {
+            args.push_back(arg);
+        }
+    }
+    if (!checkConfig && (args.size() < 5 || (args.size() - 5) % 2 != 0)) {
+        cout << "Usage: " << argv[0] << " [--config <config.json>] [--dump-config <out.json>] <NetWork.csv> <weight precision> <input precision> <subArray rows> <parallel read rows> [<weight.csv> <input.csv>]..." << endl;
+        cout << "       " << argv[0] << " [--config <config.json>] [--dump-config <out.json>] --check-config" << endl;
+        exit(-1);
+    }
+    if (!configFile.empty()) {
+        param->LoadJson(configFile);
+    }
+
     vector<vector<double> > netStructure;
-    netStructure = getNetStructure(argv[1]);
-    
-    // define weight/input/memory precision from wrapper
-    param->synapseBit = atoi(argv[2]);              // precision of synapse weight
-    param->numBitInput = atoi(argv[3]);             // precision of input neural activation
-    param->numRowSubArray = atoi(argv[4]);             // number row of subarray
-    param->numRowParallel = atoi(argv[5]);             // number of enabled rows of subarray (partial parallel mode)
+    if (!checkConfig) {
+        netStructure = getNetStructure(args[0]);
+        if ((args.size() - 5) / 2 < netStructure.size()) {
+            cout << "ERROR!: " << args[0] << " has " << netStructure.size() << " layers but only " << (args.size() - 5) / 2 << " weight/input file pairs were given!" << endl;
+            exit(-1);
+        }
+
+        // define weight/input/memory precision from wrapper
+        // the config file and the command line must agree on the parameters they both set
+        const char *positionalParams[] = {"synapseBit", "numBitInput", "numRowSubArray", "numRowParallel"};	// precision of synapse weight, precision of input neural activation, number row of subarray, number of enabled rows of subarray (partial parallel mode)
+        int positionalValues[] = {param->synapseBit, param->numBitInput, param->numRowSubArray, param->numRowParallel};
+        for (int i = 0; i < 4; i++) {
+            int value = atoi(args[i + 1].c_str());
+            if (param->IsSet(positionalParams[i]) && positionalValues[i] != value) {
+                cout << "ERROR!: " << positionalParams[i] << " is " << positionalValues[i] << " in " << configFile << " but " << value << " on the command line!" << endl;
+                exit(-1);
+            }
+            param->SetInt(positionalParams[i], value);
+        }
+    }
+    param->Initialize();
+    if (!dumpFile.empty()) {
+        param->DumpJson(dumpFile);
+    }
 
 
     if (param->cellBit > param->synapseBit) {
-        cout << "ERROR!: Memory precision is even higher than synapse precision, please modify 'cellBit' in Param.cpp!" << endl;
+        cout << "ERROR!: Memory precision is even higher than synapse precision, please modify 'cellBit' in the config (or Param.cpp)!" << endl;
         param->cellBit = param->synapseBit;
     }
 
@@ -120,6 +161,10 @@ int main(int argc, char * argv[]) {
     if ((param->technode<=14) && (param->temp !=300))
     {
         cout << "WARNING!: TECHNOLOGY NODE UNDER 14NM IS ONLY SUPPORTED AT 300K TEMPERATURE!" << endl;
+    }
+    if (checkConfig) {
+        cout << "Config OK" << endl;
+        exit(0);
     }
     /*** initialize operationMode as default ***/
     param->conventionalParallel = 0;
@@ -296,7 +341,7 @@ int main(int argc, char * argv[]) {
         // calculate clkFreq
         for (int i=0; i<netStructure.size(); i++) {     
             // Anni update: add &tileLeakageSRAMInUse
-            ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+            ChipCalculatePerformance(inputParameter, tech, cell, i, args[2*i+5], args[2*i+5], args[2*i+6], netStructure[i][6],
                         netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
                         numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
                         &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
@@ -318,7 +363,7 @@ int main(int argc, char * argv[]) {
         for (int i=0; i<netStructure.size(); i++) {
             cout << "-------------------- Estimation of Layer " << i+1 << " ----------------------" << endl;
             // Anni update: add &tileLeakageSRAMInUse
-            ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+            ChipCalculatePerformance(inputParameter, tech, cell, i, args[2*i+5], args[2*i+5], args[2*i+6], netStructure[i][6],
                         netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
                         numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
                         &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
@@ -403,7 +448,7 @@ int main(int argc, char * argv[]) {
         
         for (int i=0; i<netStructure.size(); i++) {
             // Anni update: add &tileLeakageSRAMInUse
-            ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+            ChipCalculatePerformance(inputParameter, tech, cell, i, args[2*i+5], args[2*i+5], args[2*i+6], netStructure[i][6],
                         netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
                         numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
                         &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,

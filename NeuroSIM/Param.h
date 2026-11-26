@@ -39,9 +39,21 @@
 #ifndef PARAM_H_
 #define PARAM_H_
 
+#include <string>
+#include <set>
+
 class Param {
 public:
 	Param();
+
+	// JSON configuration: Param() sets the defaults, LoadJson() overrides them,
+	// Initialize() derives the dependent parameters (call once, after all overrides)
+	void LoadJson(const std::string &path);
+	void SetInt(const std::string &name, int value);	// override from the command line
+	bool IsSet(const std::string &name) const;
+	void Initialize();
+	void DumpJson(const std::string &path) const;
+	std::set<std::string> userSet;	// parameters set by the user (JSON or command line)
 
 	int operationmode, operationmodeBack, memcelltype, accesstype, transistortype, deviceroadmap;      		
 	
